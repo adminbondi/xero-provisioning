@@ -6,7 +6,15 @@ import "./block-network.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { sampleAirtableRecord } from "../src/fixtures/sample-instructor.ts";
-import { createAirtablePort, createLivePorts, createPattyWebhookPort, type LiveEnv } from "../src/host/http.ts";
+import {
+  createAirtablePort,
+  createCloudflareEmailPort,
+  createLivePorts,
+  createPattyWebhookPort,
+  REQUIRED_LIVE_ENV,
+  type LiveEnv,
+  type SendEmailBinding,
+} from "../src/host/http.ts";
 import { signWebhookBody } from "../src/host/webhook-sign.ts";
 import { AIRTABLE_BASE_ID, AIRTABLE_TABLE_ID, defaultConfig } from "../src/config.ts";
 import { runInstructorOnboarding } from "../src/run.ts";
@@ -21,9 +29,6 @@ const env: LiveEnv = {
   XERO_REFRESH_TOKEN: "test-xero-refresh-token",
   XERO_TENANT_ID: "test-xero-tenant",
   SLACK_BOT_TOKEN: "test-slack-bot-token",
-  GMAIL_CLIENT_ID: "test-gmail-client-id",
-  GMAIL_CLIENT_SECRET: "test-gmail-client-secret",
-  GMAIL_REFRESH_TOKEN: "test-gmail-refresh-token",
 };
 
 function urlOf(input: Parameters<typeof fetch>[0]): string {
@@ -32,9 +37,13 @@ function urlOf(input: Parameters<typeof fetch>[0]): string {
   return input.url;
 }
 
-function decodeBase64Url(value: string): string {
-  const padded = value.replaceAll("-", "+").replaceAll("_", "/") + "=".repeat((4 - (value.length % 4)) % 4);
-  return Buffer.from(padded, "base64").toString("utf8");
+function fakeEmailBinding(sent: unknown[] = []): SendEmailBinding {
+  return {
+    async send(message) {
+      sent.push(message);
+      return { messageId: `cf-email-${sent.length}` };
+    },
+  };
 }
 
 test("dry-run HTTP adapters post the Zap payloads only to the injected fetch", async () => {
@@ -165,20 +174,6 @@ test("dry-run HTTP adapters post the Zap payloads only to the injected fetch", a
       assert.match(parsed.text, /con-http/);
       return Response.json({ ok: true, ts: "1.2" });
     }
-    if (url === "https://oauth2.googleapis.com/token") {
-      assert.match(body ?? "", /refresh_token=test-gmail-refresh-token/);
-      return Response.json({ access_token: "test-gmail-access-token" });
-    }
-    if (url === "https://gmail.googleapis.com/gmail/v1/users/me/messages/send") {
-      const parsed = JSON.parse(body ?? "{}") as { raw: string };
-      const raw = decodeBase64Url(parsed.raw);
-      assert.match(raw, /From: "Thiago & Yvette" <admin@balancemoves.com.au>/);
-      assert.match(raw, /To: avery.nguyen.example@example.com/);
-      assert.match(raw, /Cc: admin@balancemoves.com.au/);
-      assert.match(raw, /Bcc: admin@balancemoves.com.au/);
-      assert.match(raw, /Subject: Instructor Onboarding: Please Confirm Your Details/);
-      return Response.json({ id: "gmail-msg-1" });
-    }
     if (url === WEBHOOK_URL) {
       assert.equal(init?.method, "POST");
       const headers = new Headers(init?.headers);
@@ -202,9 +197,11 @@ test("dry-run HTTP adapters post the Zap payloads only to the injected fetch", a
     throw new Error(`unexpected url ${url}`);
   };
 
+  const emailSent: unknown[] = [];
   const ports = createLivePorts(
     { ...env, PATTY_WEBHOOK_URL: WEBHOOK_URL, PATTY_WEBHOOK_SIGNING_SECRET: WEBHOOK_SECRET },
     fetchImpl,
+    { email: fakeEmailBinding(emailSent) },
   );
   const result = await runInstructorOnboarding(sampleAirtableRecord(), {
     ports,
@@ -216,6 +213,21 @@ test("dry-run HTTP adapters post the Zap payloads only to the injected fetch", a
   assert.equal(result.employee.employeeId, "emp-http");
   assert.equal(result.contact.contactId, "con-http");
   assert.equal(result.email.message.to, "avery.nguyen.example@example.com");
+  assert.equal(emailSent.length, 1);
+  const emailPayload = emailSent[0] as {
+    from: { email: string; name: string };
+    to: string;
+    cc: string[];
+    bcc: string[];
+    subject: string;
+    html: string;
+  };
+  assert.deepEqual(emailPayload.from, { email: "admin@balancemoves.com.au", name: "Thiago & Yvette" });
+  assert.equal(emailPayload.to, "avery.nguyen.example@example.com");
+  assert.deepEqual(emailPayload.cc, ["admin@balancemoves.com.au"]);
+  assert.deepEqual(emailPayload.bcc, ["admin@balancemoves.com.au"]);
+  assert.equal(emailPayload.subject, "Instructor Onboarding: Please Confirm Your Details");
+  assert.match(emailPayload.html, /Hello Avery/);
   const employeePost = seen.find((call) => call.url === "https://api.xero.com/payroll.xro/1.0/Employees" && call.method === "POST");
   assert.equal(employeePost?.authorization, "Bearer test-xero-access-token");
   assert.equal(employeePost?.tenant, "test-xero-tenant");
@@ -241,11 +253,12 @@ test("dry-run HTTP adapters post the Zap payloads only to the injected fetch", a
   assert.equal(listed.records[0]?.id, "recFromAirtable");
 });
 
-test("live ports refuse to start when a secret is missing, and refuse a dropped Xero refresh token", async () => {
+test("live ports refuse to start when a secret or EMAIL binding is missing, and refuse a dropped Xero refresh token", async () => {
   const fetchImpl: typeof fetch = async () => {
     throw new Error("fetch should not run");
   };
   assert.throws(() => createLivePorts({ AIRTABLE_TOKEN: "test-only" }, fetchImpl), /XERO_CLIENT_ID/);
+  assert.throws(() => createLivePorts(env, fetchImpl), /EMAIL send_email binding/);
 
   const rotating: typeof fetch = async (input) => {
     const url = urlOf(input);
@@ -254,7 +267,7 @@ test("live ports refuse to start when a secret is missing, and refuse a dropped 
     }
     throw new Error(`unexpected url ${url}`);
   };
-  const ports = createLivePorts(env, rotating);
+  const ports = createLivePorts(env, rotating, { email: fakeEmailBinding() });
   await assert.rejects(ports.employees.listPayrollCalendars(), (error: unknown) => {
     assert.ok(error instanceof Error);
     assert.equal(error.message.includes("rotated-test-refresh-token"), false);
@@ -274,12 +287,50 @@ test("live ports refuse to start when a secret is missing, and refuse a dropped 
     throw new Error(`unexpected url ${url}`);
   };
   const withHook = createLivePorts(env, handled, {
+    email: fakeEmailBinding(),
     onXeroRefreshToken: async (token) => {
       saved = token;
     },
   });
   assert.deepEqual(await withHook.employees.listPayrollCalendars(), []);
   assert.equal(saved, "rotated-test-refresh-token");
+});
+
+test("Cloudflare email port sends From name, to, cc, bcc, and html through the binding", async () => {
+  const sent: unknown[] = [];
+  const port = createCloudflareEmailPort(fakeEmailBinding(sent));
+  const result = await port.send({
+    from: "admin@balancemoves.com.au",
+    fromName: "Thiago & Yvette",
+    to: "instructor@example.com",
+    cc: ["admin@balancemoves.com.au"],
+    bcc: ["admin@balancemoves.com.au"],
+    subject: "Instructor Onboarding: Please Confirm Your Details",
+    html: "<p>Hello</p>",
+  });
+  assert.equal(result.messageId, "cf-email-1");
+  assert.deepEqual(sent[0], {
+    from: { email: "admin@balancemoves.com.au", name: "Thiago & Yvette" },
+    to: "instructor@example.com",
+    cc: ["admin@balancemoves.com.au"],
+    bcc: ["admin@balancemoves.com.au"],
+    subject: "Instructor Onboarding: Please Confirm Your Details",
+    html: "<p>Hello</p>",
+  });
+});
+
+test("REQUIRED_LIVE_ENV no longer requires GMAIL secrets", () => {
+  assert.equal(REQUIRED_LIVE_ENV.includes("GMAIL_CLIENT_ID" as never), false);
+  assert.equal(REQUIRED_LIVE_ENV.includes("GMAIL_CLIENT_SECRET" as never), false);
+  assert.equal(REQUIRED_LIVE_ENV.includes("GMAIL_REFRESH_TOKEN" as never), false);
+  assert.deepEqual([...REQUIRED_LIVE_ENV], [
+    "AIRTABLE_TOKEN",
+    "XERO_CLIENT_ID",
+    "XERO_CLIENT_SECRET",
+    "XERO_REFRESH_TOKEN",
+    "XERO_TENANT_ID",
+    "SLACK_BOT_TOKEN",
+  ]);
 });
 
 test("the Airtable adapter rejects a view or a filter", async () => {

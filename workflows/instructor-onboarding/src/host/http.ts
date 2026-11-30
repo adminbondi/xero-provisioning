@@ -30,8 +30,6 @@ import type {
 const PAYROLL_BASE = "https://api.xero.com/payroll.xro/1.0";
 const ACCOUNTING_BASE = "https://api.xero.com/api.xro/2.0";
 const XERO_TOKEN_URL = "https://identity.xero.com/connect/token";
-const GMAIL_TOKEN_URL = "https://oauth2.googleapis.com/token";
-const GMAIL_SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send";
 const SLACK_POST_URL = "https://slack.com/api/chat.postMessage";
 const PAGE_CAP = 50;
 
@@ -50,9 +48,6 @@ export const REQUIRED_LIVE_ENV = [
   "XERO_REFRESH_TOKEN",
   "XERO_TENANT_ID",
   "SLACK_BOT_TOKEN",
-  "GMAIL_CLIENT_ID",
-  "GMAIL_CLIENT_SECRET",
-  "GMAIL_REFRESH_TOKEN",
 ] as const;
 
 export type LiveEnvName = (typeof REQUIRED_LIVE_ENV)[number];
@@ -65,15 +60,29 @@ export interface SlackOnceStore {
   delete(key: string): Promise<void>;
 }
 
+/** Cloudflare Email Sending Workers binding. */
+export interface SendEmailBinding {
+  send(message: {
+    to?: string | { email: string; name: string } | (string | { email: string; name: string })[];
+    cc?: string | { email: string; name: string } | (string | { email: string; name: string })[];
+    bcc?: string | { email: string; name: string } | (string | { email: string; name: string })[];
+    from: string | { email: string; name: string };
+    subject: string;
+    html?: string;
+    text?: string;
+  }): Promise<{ messageId: string }>;
+}
+
 export interface LivePortHooks {
   onXeroRefreshToken?: (refreshToken: string) => Promise<void>;
-  onGmailRefreshToken?: (refreshToken: string) => Promise<void>;
   /** Payroll-style store. Read before the secret. Persist a rotated refresh token and read it back. */
   xeroRefresh?: RefreshTokenStore;
   /** Shared by concurrent calls in one isolate. Tests pass their own. */
   oauthSession?: OauthSession;
   /** Cross-request claim so a replayed preview does not post the same Slack text twice. */
   slackOnce?: SlackOnceStore;
+  /** Required for live email. Wrangler `send_email` binding. */
+  email?: SendEmailBinding;
 }
 
 /** Hash only. The Slack text can contain a TFN, so the key must not contain it. */
@@ -145,19 +154,6 @@ export async function refreshOAuthToken(
   return {
     accessToken: json.access_token,
     refreshToken: typeof json.refresh_token === "string" ? json.refresh_token : undefined,
-  };
-}
-
-function cacheToken(load: () => Promise<string>): () => Promise<string> {
-  let pending: Promise<string> | null = null;
-  return () => {
-    if (!pending) {
-      pending = load().catch((error: unknown) => {
-        pending = null;
-        throw error;
-      });
-    }
-    return pending;
   };
 }
 
@@ -501,45 +497,27 @@ export function createSlackPort(options: {
   };
 }
 
-export function buildRfc822(message: OutboundEmail): string {
-  return [
-    `From: ${JSON.stringify(message.fromName)} <${message.from}>`,
-    `To: ${message.to}`,
-    `Cc: ${message.cc.join(", ")}`,
-    `Bcc: ${message.bcc.join(", ")}`,
-    `Subject: ${message.subject}`,
-    "MIME-Version: 1.0",
-    "Content-Type: text/html; charset=UTF-8",
-    "",
-    message.html,
-  ].join("\r\n");
-}
-
-export function toBase64Url(value: string): string {
-  return Buffer.from(value, "utf8").toString("base64").replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
-}
-
-export function createGmailPort(options: { fetch: typeof fetch; getAccessToken: () => Promise<string> }): EmailPort {
-  const fetchImpl = bindFetch(options.fetch);
+/**
+ * Email via Cloudflare Email Sending Workers binding.
+ * Same From / From name / CC / BCC behaviour as the old Gmail port.
+ * Domain `balancemoves.com.au` is onboarded for Email Sending (payroll PR #35).
+ */
+export function createCloudflareEmailPort(email: SendEmailBinding): EmailPort {
   return {
     async send(message: OutboundEmail) {
-      const token = await options.getAccessToken();
-      const json = asRecord(
-        await parseJson(
-          await fetchImpl(GMAIL_SEND_URL, {
-            method: "POST",
-            headers: {
-              Authorization: `Bearer ${token}`,
-              "Content-Type": "application/json",
-            },
-            body: JSON.stringify({ raw: toBase64Url(buildRfc822(message)) }),
-          }),
-        ),
-      );
-      if (typeof json.id !== "string") {
-        throw new Error("Gmail send did not return a message id.");
+      if (!email) throw new Error("EMAIL send_email binding is not configured.");
+      const result = await email.send({
+        from: { email: message.from, name: message.fromName },
+        to: message.to,
+        cc: message.cc.length > 0 ? message.cc : undefined,
+        bcc: message.bcc.length > 0 ? message.bcc : undefined,
+        subject: message.subject,
+        html: message.html,
+      });
+      if (typeof result?.messageId !== "string" || result.messageId.length === 0) {
+        throw new Error("Cloudflare Email Sending did not return a message id.");
       }
-      return { messageId: json.id };
+      return { messageId: result.messageId };
     },
   };
 }
@@ -571,7 +549,9 @@ export function createLivePorts(
   }
   const live = env as LiveEnv;
   const xeroRefresh = live.XERO_REFRESH_TOKEN;
-  const gmailRefresh = live.GMAIL_REFRESH_TOKEN;
+  if (!hooks.email) {
+    throw new Error("EMAIL send_email binding is not configured.");
+  }
   const getXeroToken = () =>
     sharedOauthAccessToken({
       fetch: boundFetch,
@@ -582,21 +562,6 @@ export function createLivePorts(
       store: hooks.xeroRefresh ?? throwingRefreshStore(hooks.onXeroRefreshToken),
       session: hooks.oauthSession ?? createOauthSession(),
     });
-  const getGmailToken = cacheToken(async () => {
-    const token = await refreshOAuthToken(boundFetch, GMAIL_TOKEN_URL, {
-      grant_type: "refresh_token",
-      refresh_token: gmailRefresh,
-      client_id: live.GMAIL_CLIENT_ID,
-      client_secret: live.GMAIL_CLIENT_SECRET,
-    });
-    if (token.refreshToken && token.refreshToken !== gmailRefresh) {
-      if (!hooks.onGmailRefreshToken) {
-        throw new Error("Gmail returned a new refresh token but no onGmailRefreshToken handler is configured.");
-      }
-      await hooks.onGmailRefreshToken(token.refreshToken);
-    }
-    return token.accessToken;
-  });
   return {
     airtable: createAirtablePort({ fetch: boundFetch, token: live.AIRTABLE_TOKEN }),
     employees: createXeroEmployeePort({
@@ -610,7 +575,7 @@ export function createLivePorts(
       getAccessToken: getXeroToken,
     }),
     slack: createSlackPort({ fetch: boundFetch, token: live.SLACK_BOT_TOKEN, once: hooks.slackOnce }),
-    email: createGmailPort({ fetch: boundFetch, getAccessToken: getGmailToken }),
+    email: createCloudflareEmailPort(hooks.email),
     webhook: createPattyWebhookPort({
       fetch: boundFetch,
       url: env.PATTY_WEBHOOK_URL ?? "",

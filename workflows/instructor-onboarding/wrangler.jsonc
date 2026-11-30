@@ -12,6 +12,13 @@
     "SLACK_CHANNEL_ID": "C09BK6Y2WHL",
     "SLACK_DRY_RUN_CHANNEL_ID": "C0C8CEZN64E"
   },
+  // Live: send from onboarded balancemoves.com.au (payroll Cloudflare Email Sending).
+  "send_email": [
+    {
+      "name": "EMAIL",
+      "allowed_sender_addresses": ["admin@balancemoves.com.au"]
+    }
+  ],
   "env": {
     "preview": {
       "vars": {
@@ -19,7 +26,15 @@
         "SAFETY_NET_NOT_BEFORE": "2026-10-12T09:19:56Z",
         "SLACK_CHANNEL_ID": "C09BK6Y2WHL",
         "SLACK_DRY_RUN_CHANNEL_ID": "C0C8CEZN64E"
-      }
+      },
+      // Preview must not mail instructors. DRY_RUN also blocks the port; this binding
+      // can only deliver to admin@ even if dry-run is turned off by mistake.
+      "send_email": [
+        {
+          "name": "EMAIL",
+          "destination_address": "admin@balancemoves.com.au"
+        }
+      ]
     }
   },
   "workflows": [

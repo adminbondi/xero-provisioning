@@ -13,27 +13,30 @@ import { NonRetryableError } from "cloudflare:workflows";
 import { parseAirtableRecord } from "../airtable/parse-record.ts";
 import { AIRTABLE_BASE_ID, AIRTABLE_POLL_CRON, AIRTABLE_TABLE_ID, resolveConfig, slackChannelForRun } from "../config.ts";
 import { isTerminalWorkflowError } from "../errors.ts";
+import { buildWorkflowFailureAlert } from "../messages/slack.ts";
 import { payrollFieldPresence } from "../sensitive.ts";
 import { pollNewInstructors } from "./airtable-poll.ts";
 import { dryRunPorts } from "./dry-run-ports.ts";
-import { bindFetch, createAirtablePort, createLivePorts, fetchAirtableRecord, missingLiveEnv, type LiveEnv } from "./http.ts";
+import { bindFetch, createAirtablePort, createLivePorts, createSlackPort, fetchAirtableRecord, missingLiveEnv, type LiveEnv } from "./http.ts";
 import { dryRunEnabled, handleIntake } from "./intake.ts";
 import { isolateOauthSession, kvRefreshTokenStore } from "./xero-refresh.ts";
 import { handleManualRun, summariseParsed } from "./manual-run.ts";
 import { readWorkflowPhase, startWorkflowForRecord } from "./queue-consumer.ts";
 import { runOnboardingSteps, type RunDeps, type StepDo } from "../run.ts";
 import type { AirtableApiRecord } from "../types.ts";
-import type { KvNamespace, MessageBatch, QueueBinding, WorkflowBinding } from "cloudflare:workers";
+import type { KvNamespace, MessageBatch, QueueBinding, SendEmail, WorkflowBinding } from "cloudflare:workers";
 
 export { AIRTABLE_POLL_CRON };
 
 export interface Env extends LiveEnv {
   ONBOARDING_WORKFLOW: WorkflowBinding<AirtableApiRecord>;
   INTAKE_QUEUE: QueueBinding<AirtableApiRecord>;
+  /** Cloudflare Email Sending. Live can send to instructors; preview is restricted. */
+  EMAIL: SendEmail;
   /** Created-time watermark, Slack send claims, and the Xero refresh token. Not the duplicate lock. */
   AIRTABLE_CURSOR: KvNamespace;
   INGRESS_TOKEN: string;
-  /** Default true. Only the string "false" allows Xero, Slack, and Gmail writes. */
+  /** Default true. Only the string "false" allows Xero, Slack, email, and webhook writes. */
   DRY_RUN?: string;
   XERO_WEEKLY_PAYROLL_CALENDAR_ID: string;
   SAFETY_NET_NOT_BEFORE?: string;
@@ -63,9 +66,6 @@ function envRecord(env: Env): Record<string, string | undefined> {
     XERO_REFRESH_TOKEN: env.XERO_REFRESH_TOKEN,
     XERO_TENANT_ID: env.XERO_TENANT_ID,
     SLACK_BOT_TOKEN: env.SLACK_BOT_TOKEN,
-    GMAIL_CLIENT_ID: env.GMAIL_CLIENT_ID,
-    GMAIL_CLIENT_SECRET: env.GMAIL_CLIENT_SECRET,
-    GMAIL_REFRESH_TOKEN: env.GMAIL_REFRESH_TOKEN,
     XERO_ORG_SHORTCODE: env.XERO_ORG_SHORTCODE,
     SLACK_CHANNEL_ID: env.SLACK_CHANNEL_ID,
     EMAIL_FROM: env.EMAIL_FROM,
@@ -93,15 +93,45 @@ function workflowDeps(env: Env): RunDeps {
   if (missing.length > 0) {
     throw new Error(`Missing Worker secrets: ${missing.join(", ")}`);
   }
+  if (!env.EMAIL) {
+    throw new Error("EMAIL send_email binding is not configured.");
+  }
   return {
     ports: createLivePorts(envRecord(env), bindFetch(fetch), {
       slackOnce: env.AIRTABLE_CURSOR,
       xeroRefresh: kvRefreshTokenStore(env.AIRTABLE_CURSOR),
       oauthSession: isolateOauthSession,
+      email: env.EMAIL,
     }),
     mode: "live",
     config,
   };
+}
+
+/** Best-effort Slack alert with the real step error. Never throws. */
+async function postFailureAlert(env: Env, instanceId: string, error: unknown): Promise<void> {
+  try {
+    const dryRun = dryRunEnabled(env.DRY_RUN);
+    const channel = slackChannelForRun(env, dryRun);
+    const alert = buildWorkflowFailureAlert({
+      workflowName: "instructor-onboarding",
+      instanceId,
+      error,
+      channel,
+    });
+    if (dryRun || !env.SLACK_BOT_TOKEN) {
+      console.log(JSON.stringify({ event: "workflow-failure-alert", dryRun, text: alert.text }));
+      return;
+    }
+    await createSlackPort({ fetch: bindFetch(fetch), token: env.SLACK_BOT_TOKEN }).postMessage(alert);
+  } catch (alertError) {
+    console.log(
+      JSON.stringify({
+        event: "workflow-failure-alert-failed",
+        message: alertError instanceof Error ? alertError.message : String(alertError),
+      }),
+    );
+  }
 }
 
 function bindStep(step: WorkflowStep): StepDo {
@@ -124,11 +154,17 @@ function bindStep(step: WorkflowStep): StepDo {
 
 export class InstructorOnboardingWorkflow extends WorkflowEntrypoint<Env, AirtableApiRecord> {
   async run(event: WorkflowEvent<AirtableApiRecord>, step: WorkflowStep): Promise<void> {
-    await runOnboardingSteps(
-      event.payload,
-      { ...workflowDeps(this.env), instanceId: event.instanceId },
-      bindStep(step),
-    );
+    try {
+      await runOnboardingSteps(
+        event.payload,
+        { ...workflowDeps(this.env), instanceId: event.instanceId },
+        bindStep(step),
+      );
+    } catch (error) {
+      // Cloudflare's instance.errored queue event has no error text. Post it here.
+      await postFailureAlert(this.env, event.instanceId, error);
+      throw error;
+    }
   }
 }
 
