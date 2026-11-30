@@ -49,13 +49,12 @@ npx wrangler secret put XERO_CLIENT_SECRET
 npx wrangler secret put XERO_REFRESH_TOKEN
 npx wrangler secret put XERO_TENANT_ID
 npx wrangler secret put SLACK_BOT_TOKEN
-npx wrangler secret put GMAIL_CLIENT_ID
-npx wrangler secret put GMAIL_CLIENT_SECRET
-npx wrangler secret put GMAIL_REFRESH_TOKEN
 npx wrangler secret put XERO_WEEKLY_PAYROLL_CALENDAR_ID
 npx wrangler secret put SAFETY_NET_NOT_BEFORE
 npx wrangler kv namespace create AIRTABLE_CURSOR
 ```
+
+Instructor confirmation email uses the Cloudflare Email Sending `send_email` binding (`EMAIL` in `wrangler.jsonc`), not Gmail OAuth. Domain `balancemoves.com.au` is already onboarded (payroll). Preview binds `destination_address` to `admin@balancemoves.com.au` so it cannot mail instructors; `DRY_RUN=true` also blocks the port.
 
 `DRY_RUN` and `SAFETY_NET_NOT_BEFORE` are not in the top-level `wrangler.jsonc` vars. A plain `wrangler deploy` replaces every var with that file and would wipe the live values. Production deploys must use `npx wrangler deploy --keep-vars`. The `env.preview` block keeps dry-run defaults for a non-production env only. Do not deploy from this pull request.
 
@@ -83,11 +82,9 @@ Airtable's free plan cannot run scripts, so the record-created automation is not
 | `XERO_TENANT_ID` | Xero | Balance Moves tenant. |
 | `XERO_WEEKLY_PAYROLL_CALENDAR_ID` | Xero | Weekly payroll calendar. Keeps the employee step to one POST. |
 | `SLACK_BOT_TOKEN` | Slack | Post to `#management` as the bot. |
-| `GMAIL_CLIENT_ID` | Google | Send as `admin@balancemoves.com.au`. |
-| `GMAIL_CLIENT_SECRET` | Google | OAuth client secret. |
-| `GMAIL_REFRESH_TOKEN` | Google | Refresh token for that mailbox. |
 | `SAFETY_NET_NOT_BEFORE` | Worker | Initial created-time cursor. Unset, with no KV watermark, means the poll lists nothing. |
-| `DRY_RUN` | Worker | Default `true`. Only `false` allows Xero, Slack, Gmail, and webhook writes. |
+| `DRY_RUN` | Worker | Default `true`. Only `false` allows Xero, Slack, email, and webhook writes. |
+| `EMAIL` | Wrangler binding | Cloudflare Email Sending `send_email`. Not a secret. |
 | `PATTY_WEBHOOK_URL` | Patty | Placeholder. Not set. A dry run logs the payload and does not POST. |
 | `PATTY_WEBHOOK_SIGNING_SECRET` | Patty | Bearer token and HMAC key. Sent as `Authorization: Bearer` plus the exact value, not trimmed. Not set. |
 

@@ -82,7 +82,7 @@ export const ODDITIES: readonly FlaggedItem[] = [
   {
     id: "message-text-reconstructed-from-summary",
     summary:
-      "Slack copy is still reconstructed from the map summary. The instructor email body is Thiago's verbatim step 7 HTML. The admin@ Gmail signature HTML was not in that export and is not invented.",
+      "Slack copy is still reconstructed from the map summary. The instructor email body is Thiago's verbatim step 7 HTML. The admin@ signature HTML was not in that export and is not invented.",
   },
   {
     id: "country-literal-australia",

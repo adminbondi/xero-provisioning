@@ -218,9 +218,6 @@ test("live ports persist a rotated token through KV before calling Xero", async 
     XERO_REFRESH_TOKEN: "stale-secret",
     XERO_TENANT_ID: "test-xero-tenant",
     SLACK_BOT_TOKEN: "test-slack-bot-token",
-    GMAIL_CLIENT_ID: "test-gmail-client-id",
-    GMAIL_CLIENT_SECRET: "test-gmail-client-secret",
-    GMAIL_REFRESH_TOKEN: "test-gmail-refresh-token",
   };
   const kv = new Map<string, string>([[XERO_REFRESH_KV_KEY, "store-live-token"]]);
   let xeroCalls = 0;
@@ -236,6 +233,11 @@ test("live ports persist a rotated token through KV before calling Xero", async 
     return Response.json({ PayrollCalendars: [] });
   };
   const ports = createLivePorts(env, fetchImpl, {
+    email: {
+      async send() {
+        return { messageId: "unused" };
+      },
+    },
     xeroRefresh: kvRefreshTokenStore({
       async get(key) {
         return kv.get(key) ?? null;

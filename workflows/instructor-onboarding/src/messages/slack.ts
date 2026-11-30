@@ -64,3 +64,34 @@ export function buildXeroHoldMessage(input: {
   ];
   return { channel: input.channel, text: lines.join("\n") };
 }
+
+/**
+ * Failure alert for a Workflow instance. Cloudflare's `instance.errored` queue
+ * event only carries instanceId (no error text), so this Worker posts the step
+ * error itself. Cap the message so a long upstream body cannot flood Slack.
+ */
+export function buildWorkflowFailureAlert(input: {
+  workflowName?: string;
+  instanceId: string;
+  error: unknown;
+  channel: string;
+}): SlackMessage {
+  const workflow = escapeMrkdwn(input.workflowName?.trim() || "instructor-onboarding");
+  const instanceId = escapeMrkdwn(input.instanceId.trim() || "(unknown instance)");
+  const raw =
+    input.error instanceof Error
+      ? input.error.message
+      : typeof input.error === "string"
+        ? input.error
+        : String(input.error ?? "");
+  const trimmed = raw.trim() || "The step did not include an error message.";
+  const error = escapeMrkdwn(trimmed.length > 500 ? `${trimmed.slice(0, 500)}...` : trimmed);
+  const lines = [
+    "A Workflow instance errored.",
+    "",
+    `Workflow: ${workflow}`,
+    `Instance: ${instanceId}`,
+    `Error: ${error}`,
+  ];
+  return { channel: input.channel, text: lines.join("\n") };
+}

@@ -36,6 +36,8 @@ declare module "cloudflare:workers" {
   export interface WorkflowInstance {
     id: string;
     status(): Promise<unknown>;
+    /** Restart from the beginning, or from a named step (earlier step results are reused). */
+    restart?(options?: { from?: { name: string; count?: number; type?: "do" | "sleep" | "waitForEvent" } }): Promise<void>;
   }
 
   export interface WorkflowBinding<T = unknown> {
@@ -61,6 +63,27 @@ declare module "cloudflare:workers" {
 
   export interface MessageBatch<T = unknown> {
     messages: ReadonlyArray<QueueMessage<T>>;
+  }
+
+  /** Cloudflare Email Sending Workers binding (`send_email` in wrangler). */
+  export interface EmailAddress {
+    email: string;
+    name: string;
+  }
+
+  export interface EmailMessageBuilder {
+    to?: string | EmailAddress | (string | EmailAddress)[];
+    cc?: string | EmailAddress | (string | EmailAddress)[];
+    bcc?: string | EmailAddress | (string | EmailAddress)[];
+    from: string | EmailAddress;
+    subject: string;
+    html?: string;
+    text?: string;
+    replyTo?: string | EmailAddress;
+  }
+
+  export interface SendEmail {
+    send(message: EmailMessageBuilder): Promise<{ messageId: string }>;
   }
 }
 

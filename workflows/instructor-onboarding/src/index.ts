@@ -32,7 +32,7 @@ export {
 export { createFakePorts } from "./fakes.ts";
 export { sampleAirtableRecord } from "./fixtures/sample-instructor.ts";
 export { HOSTING_DECISION } from "./host/decision.ts";
-export { REQUIRED_LIVE_ENV, createLivePorts, missingLiveEnv } from "./host/http.ts";
+export { REQUIRED_LIVE_ENV, createCloudflareEmailPort, createLivePorts, missingLiveEnv } from "./host/http.ts";
 export { handleIntake } from "./host/intake.ts";
 export { startWorkflowForRecord } from "./host/queue-consumer.ts";
 export {
@@ -48,7 +48,7 @@ export { SUPER_FUND_ENTRIES, lookupSuperFund } from "./lookups/super-funds.ts";
 export { buildContactPayload, contactBankAccount, contactMobile, contactNumberFor, proposedE164Mobile } from "./mappings/contact.ts";
 export { buildEmployeePayload } from "./mappings/employee.ts";
 export { buildInstructorEmail } from "./messages/email.ts";
-export { buildSlackMessage } from "./messages/slack.ts";
+export { buildSlackMessage, buildWorkflowFailureAlert, buildXeroHoldMessage } from "./messages/slack.ts";
 export { DESIGN_ADDITIONS, ODDITIES } from "./oddities.ts";
 export { PIPELINE_STEPS, resolveWeeklyPayrollCalendar, runInstructorOnboarding } from "./run.ts";
 export type { RunDeps } from "./run.ts";

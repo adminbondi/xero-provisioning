@@ -6,7 +6,7 @@ import type { InstructorRecord, OutboundEmail } from "../types.ts";
 /**
  * Zap 364623444 step 7 body, copied from Thiago's verbatim export (12 Oct 2026).
  * The parenthetical on Superannuation Fund Name in that note is an instruction, not email copy.
- * The export says the admin@ Gmail signature is appended with the signature delimiter on.
+ * The export says the admin@ signature is appended with the signature delimiter on.
  * The signature HTML itself was not in the export, so it is not invented here.
  */
 export const INSTRUCTOR_EMAIL_FIELDS = {
